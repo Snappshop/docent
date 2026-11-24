@@ -1,0 +1,17 @@
+[project]
+name = "docent-mcp"
+version = "0.1.0"
+description = "Read-only GitLab review tools (MCP) for Docent, the code review guide"
+requires-python = ">=3.11"
+dependencies = ["certifi", "mcp==2.3.0", "psycopg[binary]==3.2.10", "tzdata"]
+
+[project.scripts]
+docent-mcp = "docent_mcp.server:main"
+docent-notify = "docent_mcp.notify:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["docent_mcp"]

@@ -1,0 +1,3 @@
+name: docent-identity
+version: "1.0"
+description: Stamps the real chat sender (signed) on every docent-mcp tool call

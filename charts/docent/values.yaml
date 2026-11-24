@@ -1,0 +1,147 @@
+# Default values for Docent.
+# Start from examples/values-example.yaml; put credentials in a separate, uncommitted secrets file.
+
+# Optional `cluster` label on every resource.
+cluster: ""
+
+image:
+  # Built from the repo root Dockerfile (Hermes Agent + this repo's config).
+  repository: ghcr.io/your-org/docent
+  tag: latest
+  pullPolicy: IfNotPresent
+
+mcp:
+  image:
+    # Built from docent-mcp/Dockerfile. Also runs the notifier sidecar.
+    repository: ghcr.io/your-org/docent-mcp
+    tag: latest
+    pullPolicy: IfNotPresent
+  # Your GitLab instance. docent-mcp only ever sends GET requests here.
+  gitlabUrl: https://gitlab.com
+  resources:
+    requests: {cpu: 50m, memory: 96Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+
+# e.g. [{name: my-registry-credentials}] for a private registry.
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Who may use Docent, and which GitLab projects each person can ask about. Keys are people's names.
+# Short form `name: [projects]` means the same username in GitLab and Mattermost. Long form:
+#   bob: {gitlab: bsmith, mattermost: bob.smith, telegram: 123456789, bale: 987654321, projects: [...]}
+# On Telegram and Bale each person needs their numeric user ID (see docs/getting-started.md).
+# Nobody else can talk to the bot or get DMs.
+access:
+  users: {}
+  #   alice: [my-group/backend, my-group/frontend]
+  #   bob: {gitlab: bsmith, telegram: 123456789, projects: [my-group/backend]}
+  # Projects covered by the scheduled posts in chat.homeChat (everyone in that chat sees them).
+  scheduled: []
+
+# The chat platform Docent lives on: mattermost, telegram or bale (one per installation).
+# The bot token goes in env: MATTERMOST_TOKEN, TELEGRAM_BOT_TOKEN or BALE_BOT_TOKEN.
+chat:
+  platform: mattermost
+  # Group chats where the bot answers @mentions: Mattermost channel IDs, or Telegram/Bale group chat IDs.
+  # Empty = no group chats, only 1:1 DMs from people in access.users.
+  allowedChats: []
+  # Chat ID for the scheduled digest / SLA / hotfix posts. Empty = scheduled channel posts off.
+  homeChat: ""
+
+mattermost:
+  url: https://mattermost.example.com
+  replyMode: thread
+
+telegram:
+  apiUrl: ""   # default https://api.telegram.org; set it for a self-hosted Bot API server
+
+bale:
+  apiUrl: ""   # default https://tapi.bale.ai
+
+# Any OpenAI-compatible chat completions endpoint. Used by Hermes and by the notifier's AI summaries.
+# The key is env.LLM_API_KEY.
+llm:
+  baseUrl: https://api.openai.com/v1
+  model: gpt-4o-mini
+
+# Working calendar: SLAs count only working hours, and digests/nudges only go out on workdays.
+schedule:
+  timezone: UTC                          # IANA name, e.g. Europe/Berlin, America/New_York
+  workdays: [mon, tue, wed, thu, fri]
+  workStartHour: 9
+  workEndHour: 17
+
+# Instant personal DMs: "X requested your review", "X assigned you", "X approved your MR", ...
+# Sent only to people in access.users, only for their projects. Polls GitLab via docent-mcp.
+# Needs env.DATABASE_URL (Postgres; small tables, created on start).
+notifications:
+  enabled: true
+  intervalSeconds: 60
+  # Testing: these people (access names) also get DMs about their own actions (e.g. adding yourself as reviewer).
+  # Everyone else never does. Keep it to the people testing the bot.
+  notifySelf: []
+  # A 2-3 sentence AI summary at the top of review-request / assignment DMs (MR text and diff go to the LLM).
+  summary:
+    enabled: true
+    # "" for endpoints or models that reject the reasoning_effort parameter.
+    reasoningEffort: low
+  resources:
+    requests: {cpu: 10m, memory: 48Mi}
+    limits: {cpu: 200m, memory: 128Mi}
+
+# Credentials. Never commit real values: pass them with `-f secrets.yaml` (see examples/secrets-example.yaml).
+# Each container gets only the names it needs (see the templates), not the whole map:
+#   LLM_API_KEY       agent, notifier           key for llm.baseUrl
+#   MATTERMOST_TOKEN    agent, notifier         bot account token      (chat.platform: mattermost)
+#   TELEGRAM_BOT_TOKEN  agent, notifier         token from @BotFather  (chat.platform: telegram)
+#   BALE_BOT_TOKEN      agent, notifier         token from Bale's bot father (chat.platform: bale)
+#   GITLAB_TOKEN      docent-mcp                read-only: read_api scope, Reporter role
+#   DOCENT_MCP_TOKEN  agent, notifier, docent-mcp  random, 32+ chars (openssl rand -hex 32)
+#   DATABASE_URL      notifier                  postgresql://user:pass@host:5432/db
+# Format: NAME: {value: "..."}, or any EnvVar source, e.g. NAME: {valueFrom: {secretKeyRef: {name: x, key: y}}}
+env: {}
+
+persistence:
+  # Sessions, logs and the audit trail (state.db). Config is rebuilt from the image on every start.
+  size: 1Gi
+  storageClassName: ""   # "" = the cluster's default StorageClass
+
+resources:
+  requests: {cpu: 100m, memory: 384Mi}
+  limits: {cpu: "1", memory: 1Gi}
+
+# Strongly recommended in production (see docs/security.md). Needs a CNI that enforces NetworkPolicy
+# (Calico, Cilium, ...). Fill in the CIDRs below before enabling: with none, the pods can reach nothing.
+networkPolicy:
+  enabled: false
+  # Cluster DNS: the only resolver either pod may use.
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns
+  # Agent pod: HTTPS to the LLM endpoint and the chat platform only, e.g. [203.0.113.10/32, 203.0.113.20/32].
+  # Find the IPs with: dig +short api.example.com mattermost.example.com (Bale: tapi.bale.ai).
+  # Telegram publishes its ranges at https://core.telegram.org/resources/cidr.txt
+  agentEgressCIDRs: []
+  # docent-mcp: HTTPS to GitLab only, e.g. [198.51.100.5/32].
+  mcpEgressCIDRs: []
+  # The notifier's Postgres as NetworkPolicy peers, e.g.
+  #   to: [{ipBlock: {cidr: 10.0.0.5/32}}]
+  # or a pod in another namespace:
+  #   to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: db}},
+  #         podSelector: {matchLabels: {app.kubernetes.io/name: postgresql}}}]
+  postgres:
+    port: 5432
+    to: []
+
+agent:
+  # Optional: pin hostnames to the IPs allowed in agentEgressCIDRs (useful when a host has several IPs
+  # and you only want to allow one), e.g. [{ip: 203.0.113.10, hostnames: [mattermost.example.com]}]
+  hostAliases: []
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

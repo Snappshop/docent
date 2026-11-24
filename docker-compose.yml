@@ -1,0 +1,113 @@
+# The whole stack on one machine: `make env`, edit .env, then `make up`. See docs/getting-started.md.
+# For production, use the Helm chart (charts/docent): it adds network policies and per-pod isolation.
+name: docent
+
+x-calendar: &calendar
+  DOCENT_PLATFORM: ${DOCENT_PLATFORM:-mattermost}
+  DOCENT_TIMEZONE: ${DOCENT_TIMEZONE:-UTC}
+  DOCENT_WORKDAYS: ${DOCENT_WORKDAYS:-mon,tue,wed,thu,fri}
+  DOCENT_WORK_START_HOUR: ${DOCENT_WORK_START_HOUR:-9}
+  DOCENT_WORK_END_HOUR: ${DOCENT_WORK_END_HOUR:-17}
+
+# Only the active platform's values are needed; the agent and notifier check them at start.
+x-chat: &chat
+  MATTERMOST_URL: ${MATTERMOST_URL:-}
+  MATTERMOST_TOKEN: ${MATTERMOST_TOKEN:-}
+  TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+  TELEGRAM_API_URL: ${TELEGRAM_API_URL:-}
+  BALE_BOT_TOKEN: ${BALE_BOT_TOKEN:-}
+  BALE_API_URL: ${BALE_API_URL:-}
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+
+services:
+  # Notifier state: poll cursor, DM outbox, reminder runs. Created on start.
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: docent
+      POSTGRES_PASSWORD: docent
+      POSTGRES_DB: docent
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docent -d docent"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # Read-only GitLab tools (MCP). The only service with the GitLab token.
+  docent-mcp:
+    <<: *hardened
+    build: ./docent-mcp
+    image: docent-mcp:local
+    environment:
+      <<: *calendar
+      GITLAB_URL: ${GITLAB_URL:?set GITLAB_URL in .env}
+      GITLAB_TOKEN: ${GITLAB_TOKEN:?set GITLAB_TOKEN in .env}
+      DOCENT_ACCESS: ${DOCENT_ACCESS:?set DOCENT_ACCESS in .env}
+      DOCENT_MCP_TOKEN: ${DOCENT_MCP_TOKEN:?set DOCENT_MCP_TOKEN in .env}
+      NOTIFY_SELF_USERS: ${NOTIFY_SELF_USERS:-}
+      GITLAB_CONCURRENCY: ${GITLAB_CONCURRENCY:-8}
+      HOST: 0.0.0.0
+      MCP_ALLOWED_HOSTS: docent-mcp:8765,127.0.0.1:*,localhost:*
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=3)"]
+      interval: 5s
+      retries: 20
+
+  # Instant review DMs, the morning digest and SLA nudges. Plain code (plus an optional AI summary).
+  notifier:
+    <<: *hardened
+    image: docent-mcp:local
+    entrypoint: ["docent-notify"]
+    environment:
+      <<: [*calendar, *chat]
+      DOCENT_ACCESS: ${DOCENT_ACCESS}
+      DOCENT_MCP_URL: http://docent-mcp:8765/mcp
+      DOCENT_MCP_TOKEN: ${DOCENT_MCP_TOKEN}
+      DATABASE_URL: postgresql://docent:docent@postgres:5432/docent
+      NOTIFY_INTERVAL_SECONDS: ${NOTIFY_INTERVAL_SECONDS:-60}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT-low}
+    depends_on:
+      postgres: {condition: service_healthy}
+      docent-mcp: {condition: service_healthy}
+
+  # The chat assistant: Hermes Agent on the chosen platform, with only the Docent tools.
+  agent:
+    <<: *hardened
+    build:
+      context: .
+      args:
+        HERMES_IMAGE: ${HERMES_IMAGE:-docker.io/nousresearch/hermes-agent:v2026.9.24}
+    image: docent:local
+    init: true  # reaps orphaned child processes (Hermes runs without its own init here)
+    environment:
+      <<: [*calendar, *chat]
+      LLM_BASE_URL: ${LLM_BASE_URL:?set LLM_BASE_URL in .env}
+      LLM_MODEL: ${LLM_MODEL:?set LLM_MODEL in .env}
+      LLM_API_KEY: ${LLM_API_KEY:?set LLM_API_KEY in .env}
+      # Empty = 1:1 DMs only (the entrypoint keeps an empty allow-list closed).
+      DOCENT_ALLOWED_CHATS: ${DOCENT_ALLOWED_CHATS:-}
+      DOCENT_HOME_CHAT: ${DOCENT_HOME_CHAT:-}
+      MATTERMOST_REPLY_MODE: thread
+      DOCENT_ACCESS: ${DOCENT_ACCESS}
+      DOCENT_MCP_URL: http://docent-mcp:8765/mcp
+      DOCENT_MCP_TOKEN: ${DOCENT_MCP_TOKEN}
+    volumes:
+      - agent-data:/opt/data   # sessions, logs, audit trail (state.db)
+    tmpfs:
+      - /tmp
+    depends_on:
+      docent-mcp: {condition: service_healthy}
+
+volumes:
+  postgres-data:
+  agent-data:

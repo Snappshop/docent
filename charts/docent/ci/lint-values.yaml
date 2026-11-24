@@ -1,0 +1,19 @@
+# Dummy values so `helm lint` / `helm template` can render (Makefile and CI). Never real values.
+access:
+  users:
+    alice: [example/project]
+  scheduled: [example/project]
+env:
+  LLM_API_KEY: {value: dummy}
+  MATTERMOST_TOKEN: {value: dummy}
+  TELEGRAM_BOT_TOKEN: {value: dummy}
+  BALE_BOT_TOKEN: {value: dummy}
+  GITLAB_TOKEN: {value: dummy}
+  DOCENT_MCP_TOKEN: {value: dummy-dummy-dummy-dummy-dummy-dummy}
+  DATABASE_URL: {value: "postgresql://dummy@localhost/dummy"}
+networkPolicy:
+  enabled: true
+  agentEgressCIDRs: [203.0.113.10/32]
+  mcpEgressCIDRs: [198.51.100.5/32]
+  postgres:
+    to: [{ipBlock: {cidr: 10.0.0.5/32}}]

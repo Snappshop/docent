@@ -1,0 +1,11 @@
+.git
+.github
+.env
+.env.*
+charts
+docs
+examples
+docent-mcp
+docker-compose.yml
+*.md
+!agent/SOUL.md

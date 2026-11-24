@@ -1,0 +1,95 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $dns := .Values.networkPolicy.dns }}
+# Agent pod: no inbound; outbound only cluster DNS, docent-mcp, Postgres (notifier sidecar), and HTTPS
+# to agentEgressCIDRs (the LLM endpoint and the chat platform). No route to GitLab or anything else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "docent.fullname" . }}
+  labels:
+    {{- include "docent.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "docent.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: agent
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $dns.namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $dns.podLabels | nindent 14 }}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "docent.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: docent-mcp
+      ports:
+        - {protocol: TCP, port: 8765}
+    {{- with .Values.networkPolicy.agentEgressCIDRs }}
+    # Guarded: an egress rule with no peers would allow port 443 to everywhere.
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: 443}
+    {{- end }}
+    {{- if and .Values.notifications.enabled .Values.networkPolicy.postgres.to }}
+    - to:
+        {{- toYaml .Values.networkPolicy.postgres.to | nindent 8 }}
+      ports:
+        - {protocol: TCP, port: {{ .Values.networkPolicy.postgres.port }}}
+    {{- end }}
+---
+# docent-mcp: inbound only from the agent pod; outbound only cluster DNS and HTTPS to GitLab.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "docent.mcp.fullname" . }}
+  labels:
+    {{- include "docent.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "docent.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: docent-mcp
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "docent.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: agent
+      ports:
+        - {protocol: TCP, port: 8765}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $dns.namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $dns.podLabels | nindent 14 }}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    {{- with .Values.networkPolicy.mcpEgressCIDRs }}
+    # Guarded: an egress rule with no peers would allow port 443 to everywhere.
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: 443}
+    {{- end }}
+{{- end }}

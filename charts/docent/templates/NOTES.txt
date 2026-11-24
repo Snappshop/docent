@@ -1,0 +1,15 @@
+Docent deployed as {{ include "docent.fullname" . }} in {{ .Release.Namespace }}.
+{{- if not .Values.access.users }}
+WARNING: access.users is empty — the agent will not start (nobody may use it).
+{{- end }}
+{{- if not .Values.networkPolicy.enabled }}
+NOTE: networkPolicy.enabled is false. Enable it in production (see docs/security.md).
+{{- else if not (and .Values.networkPolicy.agentEgressCIDRs .Values.networkPolicy.mcpEgressCIDRs) }}
+WARNING: networkPolicy egress CIDRs are empty — the agent or docent-mcp cannot reach the outside world.
+{{- end }}
+{{- if and .Values.notifications.enabled .Values.networkPolicy.enabled (not .Values.networkPolicy.postgres.to) }}
+WARNING: networkPolicy.postgres.to is empty — the notifier cannot reach Postgres, so no DMs are sent.
+{{- end }}
+
+Logs:   kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "docent.fullname" . }} -c agent
+Audit:  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "docent.fullname" . }} -c docent-mcp

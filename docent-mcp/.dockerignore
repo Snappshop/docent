@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+tests/
+build/
+*.egg-info/
+.venv/

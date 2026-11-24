@@ -1,0 +1,65 @@
+# Example Helm values: copy to e.g. my-values.yaml, edit, and install with
+#   helm upgrade --install docent charts/docent -n docent --create-namespace \
+#     -f my-values.yaml -f secrets.yaml
+# Everything here is non-secret and safe to commit. Credentials go in secrets.yaml (see secrets-example.yaml).
+
+image:
+  repository: ghcr.io/your-org/docent
+  tag: "0.1.0"
+mcp:
+  image:
+    repository: ghcr.io/your-org/docent-mcp
+    tag: "0.1.0"
+  gitlabUrl: https://gitlab.example.com
+
+# Who may use Docent. Keys are people's names; values are the GitLab projects they may ask about.
+# The short form means the same username in GitLab and Mattermost. Otherwise say who they are on each side;
+# on Telegram and Bale that's their numeric user ID.
+access:
+  users:
+    alice:
+      - my-group/backend
+      - my-group/frontend
+    bob:
+      gitlab: bsmith
+      mattermost: bob.smith
+      telegram: 123456789
+      bale: 987654321
+      projects:
+        - my-group/backend
+  # Projects covered by the scheduled posts in mattermost.homeChannel.
+  scheduled:
+    - my-group/backend
+
+chat:
+  platform: mattermost   # mattermost, telegram or bale
+  allowedChats: []       # group chats where the bot answers @mentions; empty = DMs only
+  homeChat: ""           # chat ID for the digest / SLA / hotfix posts; empty = off
+
+mattermost:
+  url: https://mattermost.example.com
+
+llm:
+  baseUrl: https://api.openai.com/v1
+  model: gpt-4o-mini
+
+schedule:
+  timezone: Europe/Berlin
+  workdays: [mon, tue, wed, thu, fri]
+  workStartHour: 9
+  workEndHour: 17
+
+notifications:
+  enabled: true
+  notifySelf: []         # testing: usernames that also get DMs about their own actions
+
+networkPolicy:
+  enabled: true
+  agentEgressCIDRs:     # the LLM endpoint and the chat platform (dig +short <host>)
+    - 203.0.113.10/32
+    - 203.0.113.20/32
+  mcpEgressCIDRs:  # GitLab
+    - 198.51.100.5/32
+  postgres:
+    to:
+      - ipBlock: {cidr: 10.0.0.5/32}

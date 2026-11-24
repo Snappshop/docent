@@ -1,0 +1,101 @@
+# docent-mcp: the only workload with a GitLab token. Own pod, so its network policy can allow GitLab
+# while the agent pod's policy does not.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "docent.mcp.fullname" . }}
+  labels:
+    {{- include "docent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: docent-mcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "docent.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: docent-mcp
+  template:
+    metadata:
+      labels:
+        {{- include "docent.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: docent-mcp
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: docent-mcp
+          image: "{{ .Values.mcp.image.repository }}:{{ .Values.mcp.image.tag }}"
+          imagePullPolicy: {{ .Values.mcp.image.pullPolicy }}
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: mcp
+              containerPort: 8765
+              protocol: TCP
+          env:
+            {{- include "docent.env" (list . (list "GITLAB_TOKEN" "DOCENT_MCP_TOKEN")) | nindent 12 }}
+            - name: GITLAB_URL
+              value: {{ .Values.mcp.gitlabUrl | quote }}
+            - name: DOCENT_ACCESS
+              value: {{ include "docent.access" . | quote }}
+            {{- include "docent.scheduleEnv" . | nindent 12 }}
+            - name: HOST
+              value: "0.0.0.0"
+            - name: MCP_ALLOWED_HOSTS
+              value: {{ printf "%s.%s.svc.cluster.local:8765,127.0.0.1:*" (include "docent.mcp.fullname" .) .Release.Namespace | quote }}
+            {{- with .Values.notifications.notifySelf }}
+            - name: NOTIFY_SELF_USERS
+              value: {{ join "," . | quote }}
+            {{- end }}
+          # Exec probes: independent of how the CNI treats kubelet traffic under the NetworkPolicy.
+          readinessProbe:
+            exec:
+              command: ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=3)"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=3)"]
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.mcp.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "docent.mcp.fullname" . }}
+  labels:
+    {{- include "docent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: docent-mcp
+spec:
+  type: ClusterIP
+  ports:
+    - name: mcp
+      port: 8765
+      targetPort: mcp
+      protocol: TCP
+  selector:
+    {{- include "docent.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: docent-mcp

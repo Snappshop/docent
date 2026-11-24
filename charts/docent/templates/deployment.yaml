@@ -1,0 +1,134 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "docent.fullname" . }}
+  labels:
+    {{- include "docent.labels" . | nindent 4 }}
+spec:
+  # Exactly one: a second gateway on the same bot would answer twice, and state lives on an RWO volume.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "docent.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: agent
+  template:
+    metadata:
+      labels:
+        {{- include "docent.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: agent
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      {{- with .Values.agent.hostAliases }}
+      hostAliases:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      enableServiceLinks: false
+      # The pause container becomes PID 1 and reaps orphans (Hermes runs without s6 /init here).
+      shareProcessNamespace: true
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 10000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            runAsUser: 10000
+            runAsGroup: 10000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            {{- include "docent.env" (list . (list "LLM_API_KEY" (include "docent.chatToken" .) "DOCENT_MCP_TOKEN")) | nindent 12 }}
+            - name: LLM_BASE_URL
+              value: {{ .Values.llm.baseUrl | quote }}
+            - name: LLM_MODEL
+              value: {{ .Values.llm.model | quote }}
+            {{- include "docent.scheduleEnv" . | nindent 12 }}
+            - name: DOCENT_MCP_URL
+              value: {{ include "docent.mcp.url" . | quote }}
+            {{- include "docent.chatEnv" . | nindent 12 }}
+            - name: DOCENT_ACCESS
+              value: {{ include "docent.access" . | quote }}
+            # Empty = no group chats at all (1:1 DMs only); entrypoint.sh keeps an empty list closed.
+            - name: DOCENT_ALLOWED_CHATS
+              value: {{ join "," .Values.chat.allowedChats | quote }}
+            - name: DOCENT_HOME_CHAT
+              value: {{ .Values.chat.homeChat | quote }}
+            - name: MATTERMOST_REPLY_MODE
+              value: {{ .Values.mattermost.replyMode | quote }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /opt/data}
+            - {name: tmp, mountPath: /tmp}
+        {{- if .Values.notifications.enabled }}
+        # Instant DMs for review requests, assignments and approvals (plain code, no LLM).
+        # Lives here because this pod may reach the chat platform and the LLM; it never gets the GitLab token.
+        # State (poll cursor + DM outbox) is two small tables in Postgres (env.DATABASE_URL).
+        - name: notifier
+          image: "{{ .Values.mcp.image.repository }}:{{ .Values.mcp.image.tag }}"
+          imagePullPolicy: {{ .Values.mcp.image.pullPolicy }}
+          command: ["docent-notify"]
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            {{- if .Values.notifications.summary.enabled }}
+            {{- include "docent.env" (list . (list (include "docent.chatToken" .) "DOCENT_MCP_TOKEN" "DATABASE_URL" "LLM_API_KEY")) | nindent 12 }}
+            # Short AI summary in review-request / assignment DMs (same LLM endpoint Hermes uses).
+            - name: LLM_BASE_URL
+              value: {{ .Values.llm.baseUrl | quote }}
+            - name: LLM_MODEL
+              value: {{ .Values.llm.model | quote }}
+            - name: LLM_REASONING_EFFORT
+              value: {{ .Values.notifications.summary.reasoningEffort | quote }}
+            {{- else }}
+            {{- include "docent.env" (list . (list (include "docent.chatToken" .) "DOCENT_MCP_TOKEN" "DATABASE_URL")) | nindent 12 }}
+            {{- end }}
+            - name: DOCENT_MCP_URL
+              value: {{ include "docent.mcp.url" . | quote }}
+            {{- include "docent.chatEnv" . | nindent 12 }}
+            - name: DOCENT_ACCESS
+              value: {{ include "docent.access" . | quote }}
+            {{- include "docent.scheduleEnv" . | nindent 12 }}
+            - name: NOTIFY_INTERVAL_SECONDS
+              value: {{ .Values.notifications.intervalSeconds | quote }}
+          resources:
+            {{- toYaml .Values.notifications.resources | nindent 12 }}
+        {{- end }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "docent.fullname" . }}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

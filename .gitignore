@@ -1,0 +1,11 @@
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+.env
+*.pdf
+build/
+*.egg-info/
+# Real credentials for Helm: never commit them.
+secrets*.yaml
+!examples/secrets-example.yaml

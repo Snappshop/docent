@@ -1,0 +1,126 @@
+# Docent's Hermes Agent configuration — source of truth is git.
+# Copied over $HERMES_HOME/config.yaml on every container start; edits made inside the pod are lost.
+# Secrets never go here: they arrive as env vars. ${VAR} references are expanded by Hermes from the process env.
+# This file is also Hermes' "managed scope" (/etc/hermes/config.yaml in the image): every value here is pinned
+# on top of $HERMES_HOME/config.yaml, so it can't be changed at runtime.
+
+model:
+  provider: custom  # any OpenAI-compatible endpoint (OpenAI, Azure OpenAI, vLLM, Ollama, LiteLLM, ...)
+  base_url: ${LLM_BASE_URL}
+  key_env: LLM_API_KEY
+  default: ${LLM_MODEL}
+
+agent:
+  reasoning_effort: medium
+  # The assistant only reads review data and writes chat replies. Everything else is off,
+  # even if a future Hermes release adds it to a default bundle.
+  disabled_toolsets:
+    - terminal
+    - file
+    - code_execution
+    - browser
+    - web
+    - search
+    - x_search
+    - vision
+    - video
+    - image_gen
+    - video_gen
+    - tts
+    - computer_use
+    - delegation
+    - skills
+    - memory
+    - session_search
+    - todo
+    - clarify
+    - cronjob
+    - kanban
+    - connections
+    - catalog
+    - discord
+    - discord_admin
+
+# Only the docent-mcp tools, on every surface Hermes can run on.
+platform_toolsets:
+  mattermost: [docent]
+  telegram: [docent]  # also Bale, which runs through the Telegram adapter
+  cron: [docent]
+  cli: [docent]
+
+mcp_servers:
+  docent:
+    # docent-mcp runs in its own pod and alone holds the GitLab token; Hermes cannot reach GitLab.
+    url: ${DOCENT_MCP_URL}
+    headers:
+      Authorization: Bearer ${DOCENT_MCP_TOKEN}
+    timeout: 120
+    connect_timeout: 60
+
+# Exactly one chat platform is active (DOCENT_PLATFORM; entrypoint.sh sets the platform's env and unsets the others).
+# The bot only ever writes to people in access.users and to the allowed chats / home chat.
+# Unknown senders get no reply at all (no refusal, no pairing code); they are only logged.
+unauthorized_dm_behavior: ignore
+
+display:
+  # No automatic diagnostics in chat (e.g. "unknown sender <id>, add to allowlist" in the home channel).
+  suppress_warning_notifications: true
+  # A message sent while the bot is still answering waits for its turn instead of rerouting the answer.
+  busy_input_mode: queue
+  platforms:
+    mattermost:
+      tool_progress: "off"  # no "calling tool …" posts; people see only the answer
+    telegram:
+      tool_progress: "off"
+
+mattermost:
+  require_mention: true  # in channels; DMs always answer. Channel allow-list: MATTERMOST_ALLOWED_CHANNELS
+  gateway_restart_notification: false  # no "gateway online" posts to the home channel
+  channel_prompts: {}
+  # Slash commands (/tools, /model, /config, /yolo, ...) could re-enable what this file disables.
+  # Hermes only gates them when an admin list is non-empty, so the admin is an ID no Mattermost
+  # user can have (real IDs are 26 alphanumerics). Everyone else gets /help, /whoami, /new, /stop.
+  allow_admin_from: ["no-admin"]
+  user_allowed_commands: [new, stop]
+  group_allow_admin_from: ["no-admin"]
+  group_user_allowed_commands: [new, stop]
+
+telegram:
+  # Telegram, or Bale through its Telegram-compatible Bot API (entrypoint.sh sets these from DOCENT_PLATFORM).
+  base_url: ${TELEGRAM_BASE_URL}
+  base_file_url: ${TELEGRAM_BASE_FILE_URL}
+  require_mention: true  # in groups; DMs always answer. Group allow-list: TELEGRAM_ALLOWED_CHATS
+  gateway_restart_notification: false
+  channel_prompts: {}
+  # Same slash-command lockdown as above (Telegram user IDs are numeric, so "no-admin" never matches).
+  allow_admin_from: ["no-admin"]
+  user_allowed_commands: [new, stop]
+  group_allow_admin_from: ["no-admin"]
+  group_user_allowed_commands: [new, stop]
+
+group_sessions_per_user: true
+timezone: ${DOCENT_TIMEZONE}
+
+plugins:
+  # Stamps the real sender (signed) on docent-mcp calls; docent-mcp scopes projects per person.
+  enabled: [docent-identity]
+
+# No first-touch hints ("💡 First-time tip …") and no first-message profile-building offer. Hermes records
+# shown hints in this file, which is rebuilt from git on every start, so they are pre-marked here.
+onboarding:
+  profile_build: "off"
+  seen:
+    busy_input_prompt: true
+    tool_progress_prompt: true
+    profile_build_offered: true
+    openclaw_residue_cleanup: true
+
+curator:
+  enabled: false
+
+updates:
+  check: false
+
+security:
+  allow_lazy_installs: false
+  redact_secrets: true

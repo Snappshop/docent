@@ -1,0 +1,7 @@
+apiVersion: v2
+name: docent
+description: Docent — a read-only code review guide for GitLab, in Mattermost, Telegram or Bale (Hermes Agent + docent-mcp)
+type: application
+version: 0.1.0
+appVersion: "v2026.9.24"
+keywords: [gitlab, mattermost, telegram, bale, code-review, mcp, ai-agent]
