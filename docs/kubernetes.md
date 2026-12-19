@@ -44,8 +44,8 @@ The notifier needs a small Postgres database for its poll cursor and DM outbox. 
 Any Postgres 12+ works, including a managed one, and so does pgbouncer in transaction pooling mode.
 
 ```sql
-CREATE USER review_notifier WITH PASSWORD '...';
-CREATE DATABASE review_notifier OWNER review_notifier;
+CREATE USER docent WITH PASSWORD '...';
+CREATE DATABASE docent OWNER docent;
 ```
 
 Don't want DMs? Set `notifications.enabled: false` and skip this step. The agent doesn't need Postgres.

@@ -628,6 +628,8 @@ def main():
     token = os.environ.get("DOCENT_MCP_TOKEN", "")
     if len(token) < 32:
         raise SystemExit("DOCENT_MCP_TOKEN must be set (32+ chars): only Hermes may call these tools")
+    if token.startswith("change-me"):
+        raise SystemExit("DOCENT_MCP_TOKEN is still the placeholder: set a random one (openssl rand -hex 32)")
     os.environ["GITLAB_TOKEN"]  # fail fast at boot, not on the first tool call
     if NOTIFY_SELF_USERS:
         log.warning("notified about their own actions too (testing): %s", ", ".join(sorted(NOTIFY_SELF_USERS)))
