@@ -246,6 +246,53 @@ def pending_reviews(mine: bool = False, reviewer: str = "", caller: str = "", ca
 
 
 @tool
+def reviewer_load(caller: str = "", caller_proof: str = "") -> dict:
+    """Current review workload for every team member, scoped to the caller's projects.
+
+    A pending review is an open, non-draft MR where the person is a requested reviewer and the
+    review is still waiting (review state pending, and the ball isn't in the author's court -- see
+    `_pending`). Workload sums those reviews' estimated minutes, counts how many have breached their
+    first-review SLA, and reports the longest wait in working hours.
+
+    Read-only: only reads MRs, reviewers, diffs and notes. Never assigns or modifies anything in
+    GitLab. Every reviewer appears, even with zero pending reviews. (`caller*` are filled in by
+    Hermes; leave empty.)
+    """
+    projects = authorize(caller, caller_proof)
+
+    def workload(person):
+        gitlab_username = people.GITLAB_USERNAME[person]
+        items = _pending(projects, gitlab_username)
+        return {
+            "username": gitlab_username,
+            "person": person,
+            "mention": people.mention(person),
+            "pending_reviews": len(items),
+            "total_estimated_minutes": sum(f["estimated_review_minutes"] for f in items),
+            "past_sla": sum(1 for f in items if f["sla_breached"]),
+            "oldest_waiting_hours": max(
+                (f["working_hours_waiting"] for f in items), default=0
+            ),
+        }
+
+    reviewers = []
+    for person in people.GITLAB_USERNAME:
+        try:
+            reviewers.append(workload(person))
+        except Exception as exc:  # one reviewer's GitLab trouble must not fail the whole list
+            log.warning("reviewer_load: %s: %s", person, exc)
+    reviewers.sort(
+        key=lambda r: (
+            -r["total_estimated_minutes"],
+            -r["past_sla"],
+            -r["pending_reviews"],
+            r["username"],
+        )
+    )
+    return {"computed_at": _now().isoformat(), "reviewers": reviewers}
+
+
+@tool
 def sla_breaches(caller: str = "", caller_proof: str = "") -> dict:
     """Open MRs past their lane's first-review SLA (working hours) with no review action. (`caller*`: leave empty.)"""
     breached = [f for f in _pending(authorize(caller, caller_proof)) if f["sla_breached"]]

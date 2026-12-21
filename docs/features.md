@@ -85,11 +85,41 @@ All tools are read-only (`readOnlyHint: true`) and scoped to the caller's projec
 |---|---|
 | `my_projects` | Projects the caller may ask about |
 | `pending_reviews(mine, reviewer)` | Open, non-draft MRs waiting for review, with facts, SLA and estimates |
+| `reviewer_load` | Current review workload per team member: pending reviews, estimated minutes, SLA breaches and oldest wait, scoped to the caller's projects |
 | `sla_breaches` | Open MRs past their first-review SLA with no review action |
 | `hotfix_followups` | Merged hotfixes (last 30 days) missing their post-merge review label |
 | `mr_overview(project, iid)` | Metadata, description, files, review status, approvals, SLA and the lane check |
 | `mr_diff(project, iid, path)` | Unified diff (truncated if huge) |
 | `mr_discussions(project, iid)` | Human comments, oldest first |
+
+`reviewer_load` returns the current review workload for every team member, scoped to the projects the caller may see. It is read-only: it only reads MRs, reviewers, diffs and notes, and never assigns or modifies anything in GitLab. Every reviewer appears, even with zero pending reviews, and the list is sorted with the most loaded reviewer first.
+
+| Field | Meaning |
+|---|---|
+| `pending_reviews` | Open, non-draft MRs where the person is a requested reviewer and the review is still waiting (review state pending, and the ball isn't in the author's court) |
+| `total_estimated_minutes` | Sum of `estimated_review_minutes` across those MRs (same rule as the digest, from `policy.py`) |
+| `past_sla` | Pending reviews whose first-review SLA (working hours) has been breached |
+| `oldest_waiting_hours` | Longest working-hours wait among the pending MRs, using the configured working calendar |
+| `computed_at` | Timestamp when the workload was calculated |
+
+Example response:
+
+```json
+{
+  "computed_at": "2026-12-21T10:00:00+00:00",
+  "reviewers": [
+    {
+      "username": "alice",
+      "person": "alice",
+      "mention": "@alice",
+      "pending_reviews": 3,
+      "total_estimated_minutes": 90,
+      "past_sla": 1,
+      "oldest_waiting_hours": 14.5
+    }
+  ]
+}
+```
 
 docent-mcp also serves `/events` and `/waiting` for the notifier. These are **not** MCP tools, so the model can't call them.
 
