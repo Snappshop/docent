@@ -572,6 +572,296 @@ def test_pending():
         gitlab.get_all, gitlab.get = real
 
 
+def test_reviewer_load():
+    from docent_mcp import server
+
+    # Fixed "now" so waiting time and SLA breaches are deterministic.
+    now = datetime(2026, 10, 17, 10, tzinfo=T)  # Saturday 10:00 Tehran (a workday)
+    real_now = server._now
+    server._now = lambda: now
+    created = "2026-10-10T10:00:00+03:30"  # Saturday 10:00 Tehran, a week before `now`
+    first_review = "2026-10-10T12:00:00+03:30"  # 2 working hours after opening
+
+    def mr(project, iid, author, draft=False, state="opened"):
+        return {
+            "iid": iid,
+            "title": f"t{iid}",
+            "web_url": f"https://git/{project}/{iid}",
+            "author": {"username": author},
+            "labels": [],
+            "created_at": created,
+            "draft": draft,
+            "state": state,
+            "references": {"full": f"{project}!{iid}"},
+        }
+
+    # !1 : demo/other, author mallory, bob+alice both unreviewed (first review at 12:00 -> 2h wait)
+    # !2 : demo/other, draft, bob unreviewed              -> excluded (draft)
+    # !3 : demo/other, closed, bob unreviewed             -> excluded (not opened)
+    # !4 : demo/other, author bob, alice unreviewed       -> alice pending (reviewer is not author)
+    # !5 : demo/other, author alice, bob reviewed         -> bob NOT pending (already reviewed)
+    # !6 : review-test, author alice, bob unreviewed      -> bob pending (caller alice sees review-test)
+    # !7 : demo/other, author alice, bob unreviewed       -> bob pending (no first review: 40h wait, past SLA)
+    mrs = {
+        1: mr("demo/other", 1, "mallory"),
+        2: mr("demo/other", 2, "mallory", draft=True),
+        3: mr("demo/other", 3, "mallory", state="closed"),
+        4: mr("demo/other", 4, "bob"),
+        5: mr("demo/other", 5, "alice"),
+        6: mr("demo/review-test", 6, "alice"),
+        7: mr("demo/other", 7, "alice"),
+    }
+    reviewers_by_iid = {
+        1: [
+            {"user": {"username": "bob"}, "state": "unreviewed"},
+            {"user": {"username": "alice"}, "state": "unreviewed"},
+        ],
+        2: [{"user": {"username": "bob"}, "state": "unreviewed"}],
+        3: [{"user": {"username": "bob"}, "state": "unreviewed"}],
+        4: [{"user": {"username": "alice"}, "state": "unreviewed"}],
+        5: [{"user": {"username": "bob"}, "state": "reviewed"}],
+        6: [{"user": {"username": "bob"}, "state": "unreviewed"}],
+        7: [{"user": {"username": "bob"}, "state": "unreviewed"}],
+    }
+    # One added line per MR -> 2 min estimate (min 2 min).
+    diffs_by_iid = {
+        i: [{"new_path": f"src/{i}.py", "old_path": f"src/{i}.py", "diff": "+a\n"}]
+        for i in mrs
+    }
+    # !1 and !4 got a first review (by a third party "carol") at 12:00; !6 and !7 have none.
+    notes_by_iid = {
+        1: [note("carol", first_review, "requested changes", system=True)],
+        4: [note("carol", first_review, "requested changes", system=True)],
+    }
+
+    real = gitlab.get_all, gitlab.get
+
+    def get_all(path, **q):
+        if path == "merge_requests":
+            ru = q.get("reviewer_username")
+            return [
+                m
+                for m in mrs.values()
+                if m["state"] == "opened"
+                and not m.get("draft")
+                and (ru is None or ru in {r["user"]["username"] for r in reviewers_by_iid[m["iid"]]})
+            ]
+        if path.endswith("/diffs"):
+            iid = int(path.split("/")[3])
+            return diffs_by_iid.get(iid, [])
+        if path.endswith("/notes"):
+            iid = int(path.split("/")[3])
+            return notes_by_iid.get(iid, [])
+        return []
+
+    def get(path, **q):
+        iid = int(path.split("/")[3])
+        return reviewers_by_iid.get(iid, []), {}
+
+    gitlab.get_all, gitlab.get = get_all, get
+    try:
+        result = server.reviewer_load(caller="alice", caller_proof=server.sign("alice"))
+    finally:
+        gitlab.get_all, gitlab.get = real
+        server._now = real_now
+
+    assert result["reviewers"][0]["username"] == "bob"  # most loaded first
+    by_username = {r["username"]: r for r in result["reviewers"]}
+
+    # bob: !1, !6, !7 pending -> 3 reviews, 6 min, 2 past SLA (!6, !7: no first review, old), oldest 40h
+    assert by_username["bob"] == {
+        "username": "bob",
+        "person": "bob.mm",
+        "mention": "@bob.mm",
+        "pending_reviews": 3,
+        "total_estimated_minutes": 6,
+        "past_sla": 2,
+        "oldest_waiting_hours": 40.0,
+    }, by_username["bob"]
+    # alice: !1, !4 pending -> 2 reviews, 4 min, 0 past SLA (both first-reviewed at 12:00), oldest 2h
+    assert by_username["alice"] == {
+        "username": "alice",
+        "person": "alice",
+        "mention": "@alice",
+        "pending_reviews": 2,
+        "total_estimated_minutes": 4,
+        "past_sla": 0,
+        "oldest_waiting_hours": 2.0,
+    }, by_username["alice"]
+    # computed_at is the fixed ISO timestamp
+    assert result["computed_at"] == now.isoformat()
+
+
+def test_reviewer_load_scopes_to_caller_projects():
+    """A caller only sees workload inside their own projects; review-test is not in bob's access."""
+    from docent_mcp import server
+
+    now = datetime(2026, 10, 17, 10, tzinfo=T)
+    real_now = server._now
+    server._now = lambda: now
+    created = "2026-10-10T10:00:00+03:30"
+
+    def mr(project, iid, author):
+        return {
+            "iid": iid,
+            "title": "t",
+            "web_url": f"https://git/{project}/{iid}",
+            "author": {"username": author},
+            "labels": [],
+            "created_at": created,
+            "references": {"full": f"{project}!{iid}"},
+        }
+
+    mrs = {
+        1: mr("demo/other", 1, "mallory"),
+        2: mr("demo/review-test", 2, "alice"),
+    }
+    reviewers_by_iid = {
+        1: [{"user": {"username": "bob"}, "state": "unreviewed"}],
+        2: [{"user": {"username": "bob"}, "state": "unreviewed"}],
+    }
+    diffs_by_iid = {
+        i: [{"new_path": f"src/{i}.py", "old_path": f"src/{i}.py", "diff": "+a\n"}] for i in mrs
+    }
+
+    real = gitlab.get_all, gitlab.get
+
+    def get_all(path, **q):
+        if path == "merge_requests":
+            ru = q.get("reviewer_username")
+            return [
+                m
+                for m in mrs.values()
+                if ru in {r["user"]["username"] for r in reviewers_by_iid[m["iid"]]}
+            ]
+        if path.endswith("/diffs"):
+            iid = int(path.split("/")[3])
+            return diffs_by_iid.get(iid, [])
+        return []
+
+    def get(path, **q):
+        iid = int(path.split("/")[3])
+        return reviewers_by_iid.get(iid, []), {}
+
+    gitlab.get_all, gitlab.get = get_all, get
+    try:
+        # bob only has access to demo/other: review-test!2 must not add to his load.
+        result = server.reviewer_load(caller="bob.mm", caller_proof=server.sign("bob.mm"))
+    finally:
+        gitlab.get_all, gitlab.get = real
+        server._now = real_now
+
+    by_username = {r["username"]: r for r in result["reviewers"]}
+    # bob: only demo/other!1 (review-test!2 is outside his project scope), 40h wait, past SLA
+    assert by_username["bob"] == {
+        "username": "bob",
+        "person": "bob.mm",
+        "mention": "@bob.mm",
+        "pending_reviews": 1,
+        "total_estimated_minutes": 2,
+        "past_sla": 1,
+        "oldest_waiting_hours": 40.0,
+    }, by_username["bob"]
+    # alice's review-test MRs are not visible to caller bob either
+    assert by_username["alice"]["pending_reviews"] == 0
+
+
+def test_reviewer_load_zero_pending():
+    """Reviewers with no pending reviews still appear, with zeros."""
+    from datetime import timezone
+
+    from docent_mcp import server
+
+    real_now = server._now
+    server._now = lambda: datetime(2026, 10, 17, 10, tzinfo=T)
+    real = gitlab.get_all, gitlab.get
+    gitlab.get_all, gitlab.get = lambda path, **q: [], lambda path, **q: ([], {})
+    try:
+        result = server.reviewer_load(caller="alice", caller_proof=server.sign("alice"))
+    finally:
+        gitlab.get_all, gitlab.get = real
+        server._now = real_now
+
+    by_username = {r["username"]: r for r in result["reviewers"]}
+    assert set(by_username) == {"alice", "bob"}
+    for r in by_username.values():
+        assert r["pending_reviews"] == 0
+        assert r["total_estimated_minutes"] == 0
+        assert r["past_sla"] == 0
+        assert r["oldest_waiting_hours"] == 0
+
+
+def test_reviewer_load_unauthorized():
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from docent_mcp import server
+
+    try:
+        server.reviewer_load(caller="mallory", caller_proof=server.sign("mallory"))
+        raise AssertionError("expected ToolError")
+    except ToolError:
+        pass
+
+
+def test_reviewer_load_api_error_partial():
+    """One reviewer's GitLab failure must not fail the whole list."""
+    from datetime import timezone
+
+    from docent_mcp import server
+    import urllib.error
+
+    now = datetime(2026, 10, 17, 10, tzinfo=T)
+    real_now = server._now
+    server._now = lambda: now
+    created = "2026-10-10T10:00:00+03:30"
+
+    def mr(project, iid, author):
+        return {
+            "iid": iid,
+            "title": "t",
+            "web_url": f"https://git/{project}/{iid}",
+            "author": {"username": author},
+            "labels": [],
+            "created_at": created,
+            "references": {"full": f"{project}!{iid}"},
+        }
+
+    mrs = {1: mr("demo/other", 1, "mallory")}
+    reviewers_by_iid = {1: [{"user": {"username": "bob"}, "state": "unreviewed"}]}
+    diffs_by_iid = {1: [{"new_path": "src/1.py", "old_path": "src/1.py", "diff": "+a\n"}]}
+
+    real = gitlab.get_all, gitlab.get
+    calls = {"n": 0}
+
+    def get_all(path, **q):
+        calls["n"] += 1
+        if path == "merge_requests":
+            ru = q.get("reviewer_username")
+            return [m for m in mrs.values() if ru in {r["user"]["username"] for r in reviewers_by_iid[m["iid"]]}]
+        if path.endswith("/diffs"):
+            iid = int(path.split("/")[3])
+            if iid == 1:
+                raise urllib.error.HTTPError("url", 500, "boom", {}, None)  # bob's MR fails
+            return diffs_by_iid.get(iid, [])
+        return []
+
+    def get(path, **q):
+        iid = int(path.split("/")[3])
+        return reviewers_by_iid.get(iid, []), {}
+
+    gitlab.get_all, gitlab.get = get_all, get
+    try:
+        result = server.reviewer_load(caller="alice", caller_proof=server.sign("alice"))
+    finally:
+        gitlab.get_all, gitlab.get = real
+        server._now = real_now
+
+    by_username = {r["username"]: r for r in result["reviewers"]}
+    # bob errored (his MR's diffs raised) and is skipped; alice has no reviews and appears with zeros.
+    assert "bob" not in by_username
+    assert by_username["alice"]["pending_reviews"] == 0
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
