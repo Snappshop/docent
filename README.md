@@ -206,7 +206,8 @@ make lint     # helm lint + template
 make help     # all targets
 ```
 
-The notifier's throttle test needs Postgres: `TEST_DATABASE_URL=postgresql://… make test`.
+The notifier's Postgres tests (throttling, cursor safety, transaction boundaries) need Postgres:
+`TEST_DATABASE_URL=postgresql://… make test`. CI runs them against a Postgres service and fails if they are skipped.
 
 Contributions are welcome! Please read **[CONTRIBUTING.md](CONTRIBUTING.md)**. To report a vulnerability, see **[SECURITY.md](SECURITY.md)**.
 

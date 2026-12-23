@@ -36,7 +36,7 @@ written from plain-code templates. The only AI text is the 🤖 summary line.
 
 | When | DM |
 |---|---|
-| ~1 min after a **review request** or **assignment** | Who asked, a 🤖 2–3 sentence summary (what it changes, where the risk is), then: `+added −removed in N files`, estimated review minutes, pipeline status, lane and first-review deadline in working hours, and a lane warning if one applies |
+| ~1 min after a **review request** or **assignment** | Who asked, a 🤖 2–3 sentence summary (what it changes, where the risk is), then: `+added −removed in N files`, estimated review minutes, pipeline status, lane and first-review deadline in working hours, and a lane warning if one applies. If GitLab omitted or truncated part of the diff, the DM says so and the summary is told not to claim those changes were reviewed. |
 | ~1 min after an MR **leaves draft** | Same, to its pending reviewers and assignees (not the author) |
 | ~1 min after your MR is **approved** | One line |
 | ~1 min after a **push resets your approval** | One line to each approver whose approval was reset. Needs *Remove all approvals when commits are added* in the project settings. |
@@ -87,8 +87,8 @@ All tools are read-only (`readOnlyHint: true`) and scoped to the caller's projec
 | `pending_reviews(mine, reviewer)` | Open, non-draft MRs waiting for review, with facts, SLA and estimates |
 | `sla_breaches` | Open MRs past their first-review SLA with no review action |
 | `hotfix_followups` | Merged hotfixes (last 30 days) missing their post-merge review label |
-| `mr_overview(project, iid)` | Metadata, description, files, review status, approvals, SLA and the lane check |
-| `mr_diff(project, iid, path)` | Unified diff (truncated if huge) |
+| `mr_overview(project, iid)` | Metadata, description, files with per-file diff status, review status, approvals, SLA and the lane check; `diff_completeness` says whether all diff content was available |
+| `mr_diff(project, iid, path)` | Unified diff with `diff_completeness` and per-file statuses; collapsed, too-large or missing content is a placeholder, and huge diffs are marked truncated |
 | `mr_discussions(project, iid)` | Human comments, oldest first |
 
 docent-mcp also serves `/events` and `/waiting` for the notifier. These are **not** MCP tools, so the model can't call them.
@@ -102,6 +102,11 @@ The notifier keeps its state in three Postgres tables, created on start:
 | `docent_notifier_cursor` | Where the last poll ended, so deploys and restarts leave no gap |
 | `docent_notifier_runs` | Which reminder slots (digest, SLA) already ran each day |
 | `docent_notifications` | The outbox: one row per DM. Deduplicates, retries a failed DM on each poll for ~20 minutes, and serves as the audit trail. `last_error` says why a DM failed. Rows older than 90 days are deleted. |
+
+`/events` only returns a complete event list. If GitLab pagination can't be completed or a page fails, it returns a
+retryable `503` without `until`; the notifier leaves its cursor untouched and retries on the next poll. Each poll
+commits the queued outbox rows and the cursor together, and network calls (GitLab `/events`, `/waiting`, LLM
+summaries and chat delivery) run outside database transactions.
 
 ```sql
 select recipient, kind, ref, sent_at, attempts, last_error
@@ -118,6 +123,9 @@ GitLab calls grow with activity, not with the number of repositories:
 | "My reviews" | 1 instance-wide list + ~3 per MR waiting for that person |
 | Digest and SLA nudge | 1 per repo + ~3 per open MR, in parallel (`GITLAB_CONCURRENCY`, default 8). 50 repos with 150 MRs take seconds. |
 
-Every call retries 429 and 5xx responses up to 3 times, and truncated listings are logged. If a system note mentions
-review, assign or approve but its wording isn't recognised, docent-mcp logs `unrecognised system note`. A GitLab
-upgrade that changes the wording then shows up in the logs instead of the DMs silently stopping.
+Every call retries 429 and 5xx responses up to 3 times. Listings are fetched page by page (100 per page); there is
+no silent truncation. If a listing would need more than 10 pages (1,000 items), the client raises
+`IncompletePaginationError`, `/events` returns a retryable `503` and the notifier does not advance its cursor.
+If a system note mentions review, assign or approve but its wording isn't recognised, docent-mcp logs
+`unrecognised system note`. A GitLab upgrade that changes the wording then shows up in the logs instead of the DMs
+silently stopping.

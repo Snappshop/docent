@@ -9,12 +9,15 @@ make test    # docent-mcp tests: rules, GitLab fence, auth guard, notifier (Pyth
 make lint    # helm lint + template (needs helm)
 ```
 
-The notifier's throttle test runs only when Postgres is available:
+The notifier database tests (throttling, cursor safety and transaction boundaries) need Postgres:
 
 ```sh
 docker run -d --name pg -e POSTGRES_PASSWORD=test -p 5432:5432 postgres:16-alpine
 TEST_DATABASE_URL=postgresql://postgres:test@localhost:5432/postgres make test
 ```
+
+Without `TEST_DATABASE_URL` the local runner prints that they were skipped. CI always starts Postgres, sets
+`TEST_DATABASE_URL`, and fails if they are skipped.
 
 To try a change end to end, use the Docker Compose stack: see [docs/getting-started.md](docs/getting-started.md).
 
