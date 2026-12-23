@@ -66,6 +66,32 @@ SENSITIVE_PATHS = [
     "*auth*", "*payment*", "*secret*", "*permission*",
 ]
 
+MIGRATION_PATHS = [
+    "*migrations/*", "*migration/*", "*/migrate/*", "db/migrate/*", "alembic/versions/*", "*.sql",
+]
+
+TEST_PATHS = [
+    "test/*", "tests/*", "*/test/*", "*/tests/*", "spec/*", "*/spec/*", "*/__tests__/*",
+    "test_*.py", "*_test.py", "*.test.*", "*.spec.*", "*Test.java", "*Tests.cs", "*_test.go",
+]
+
+
+def _matching_paths(paths, patterns):
+    return sorted({p for p in paths if p
+                   for pattern in patterns if fnmatch(p.lower(), pattern.lower())})
+
+
+def sensitive_paths(paths):
+    return _matching_paths(paths, SENSITIVE_PATHS)
+
+
+def migration_paths(paths):
+    return _matching_paths(paths, MIGRATION_PATHS)
+
+
+def test_paths(paths):
+    return _matching_paths(paths, TEST_PATHS)
+
 
 def lane_of(labels):
     """The MR's lane label, or None if it has none."""
@@ -90,7 +116,7 @@ def estimated_review_minutes(files):
 def suggest_lane(labels, paths, changed_lines):
     """Deterministic lane signals. The LLM may word these; it does not invent them."""
     current = lane_of(labels)
-    sensitive = sorted({p for p in paths for pattern in SENSITIVE_PATHS if fnmatch(p.lower(), pattern.lower())})
+    sensitive = sensitive_paths(paths)
     reasons = []
     if sensitive:
         suggested = "lane::sensitive"

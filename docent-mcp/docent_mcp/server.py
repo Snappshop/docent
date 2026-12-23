@@ -24,7 +24,7 @@ from mcp.types import ToolAnnotations
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, PlainTextResponse
 
-from docent_mcp import gitlab, people, policy
+from docent_mcp import gitlab, people, policy, readiness
 
 MAX_DIFF_CHARS = 40_000
 MAX_NOTE_CHARS = 2_000
@@ -358,6 +358,26 @@ def _brief(details):
             "diff": _diff_text(gitlab.mr_path(*details["ref"].rsplit("!", 1), people.PROJECTS))[:SUMMARY_DIFF_CHARS],
         },
     }
+
+
+@tool
+def mr_readiness(project: str, iid: int, caller: str = "", caller_proof: str = "") -> dict:
+    """Whether one MR is ready for review and ready to merge, from GitLab data only.
+
+    Returns separate review_readiness and merge_readiness decisions, deterministic blockers and
+    warnings, pipeline, mergeability, approvals, discussions, change indicators and
+    data_completeness. Unavailable, unsupported or partial data is reported explicitly and is
+    never treated as satisfied. `project` is the full path, e.g. group/repo.
+    (`caller*` are filled in by Hermes; leave empty.)
+    """
+    projects = authorize(caller, caller_proof)
+    if not isinstance(project, str) or not project.strip():
+        raise ValueError("project must be a non-empty 'group/repo' path")
+    if not isinstance(iid, int) or isinstance(iid, bool) or iid < 1:
+        raise ValueError("iid must be a positive integer")
+    report = readiness.analyze(project, iid, projects)
+    report["computed_at"] = _now().isoformat()
+    return report
 
 
 @tool

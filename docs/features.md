@@ -22,6 +22,7 @@ DM the bot, or @mention it in an allowed channel. It replies in the language you
 | "Summarize group/repo!42" | `mr_overview`: what it does, where to start reading, where the risk is, lane check |
 | "Does !42 touch the payment flow?" / "What changed in `x.py`?" | `mr_diff`, `mr_overview` |
 | "What did reviewers say on !42?" | `mr_discussions` |
+| "Is group/repo!42 ready for review?" / "What's blocking this merge request?" | `mr_readiness` |
 | "Rewrite this review comment kindly: …" | none (text only) |
 
 Slash commands: `/help`, `/whoami`, `/new` (fresh conversation), `/stop`. Everything else is locked, so nobody can
@@ -90,8 +91,34 @@ All tools are read-only (`readOnlyHint: true`) and scoped to the caller's projec
 | `mr_overview(project, iid)` | Metadata, description, files, review status, approvals, SLA and the lane check |
 | `mr_diff(project, iid, path)` | Unified diff (truncated if huge) |
 | `mr_discussions(project, iid)` | Human comments, oldest first |
+| `mr_readiness(project, iid)` | Structured review and merge readiness with blockers, warnings and data completeness |
 
 docent-mcp also serves `/events` and `/waiting` for the notifier. These are **not** MCP tools, so the model can't call them.
+
+## ✅ Merge request readiness
+
+`mr_readiness(project, iid)` answers whether an MR is **ready for review** and whether it is **ready to merge**,
+as two separate decisions. It reads the MR, its latest pipeline, mergeability/conflicts, approvals, discussions
+and changed files from GitLab. All decisions, counts and blockers are computed in ordinary Python; the LLM only
+explains the returned report.
+
+- **Review readiness** is `not_ready` for closed/merged MRs and drafts, `unknown` if GitLab did not report whether
+  the MR is a draft, and `ready` otherwise.
+- **Merge readiness** is `not_ready` if there are merge conflicts, a failed/running/pending/canceled pipeline,
+  insufficient approvals, unresolved discussions, GitLab reports another blocking merge status, or the MR is not
+  open or is a draft. It is `unknown` when any check is unavailable or incomplete, and `ready` only when every
+  check is positively satisfied.
+- Unsupported or unavailable data is explicit: approvals `not_configured` (e.g. 404 on GitLab editions without the
+  endpoint), `partial` or `unavailable`; pipeline `unknown` or `no_pipeline`; mergeability/conflicts `unknown` or
+  partial; discussions/changes `partial` or `unavailable`. `data_completeness` lists the incomplete sources. Missing
+  information is never treated as passing.
+- Discussions count GitLab discussion threads, not every comment. Only resolvable notes that are not resolved make a
+  thread unresolved; ordinary comments, system notes and resolved threads do not.
+- Changed-file signals include added/modified/deleted counts, sensitive paths, migration indicators and test-related
+  paths. They are informational and do not claim that tests are missing.
+- Paginated discussions/diffs stop at a bounded number of pages; if more pages remain, the result is marked partial
+  instead of being silently truncated. Only the caller's authorized projects are queried, and every GitLab request
+  is a `GET`.
 
 ## 🗃️ Notifier internals
 
@@ -117,6 +144,7 @@ GitLab calls grow with activity, not with the number of repositories:
 | Notifier, each minute | 1 instance-wide MR list + 1 per allowed MR touched in the last ~3 minutes (+1 `/discussions` read for a new thread reply or resolved thread) |
 | "My reviews" | 1 instance-wide list + ~3 per MR waiting for that person |
 | Digest and SLA nudge | 1 per repo + ~3 per open MR, in parallel (`GITLAB_CONCURRENCY`, default 8). 50 repos with 150 MRs take seconds. |
+| MR readiness | 1 MR + 1 `/approvals` + paginated `/discussions` and `/diffs` (at most 10 pages of 100 each per list) |
 
 Every call retries 429 and 5xx responses up to 3 times, and truncated listings are logged. If a system note mentions
 review, assign or approve but its wording isn't recognised, docent-mcp logs `unrecognised system note`. A GitLab
