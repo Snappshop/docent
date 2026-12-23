@@ -47,7 +47,7 @@ Docent runs on one chat platform per installation:
 | ✅ **Approvals, comments & resets** | One-line DMs when your MR is approved, commented on, a thread is resolved, or a push resets your approval. Comment text is never copied into chat, and the DMs are rate-limited. |
 | ☀️ **Morning digest** | One DM each workday at 09:00 listing what's waiting for you, oldest first, with waiting time, SLA status and estimated minutes. Nothing is sent when nothing is waiting. |
 | ⏰ **SLA nudges** | One friendly nudge per MR when it passes its first-review SLA, counted in *working hours*. |
-| 💬 **Ask the MR** | DM the bot: *"my reviews"*, *"summarize group/repo!42"*, *"does !42 touch the payment flow?"*, *"what did reviewers say?"*, *"rewrite this comment kindly: …"* |
+| 💬 **Ask the MR** | DM the bot: *"my reviews"*, *"summarize group/repo!42"*, *"does !42 touch the payment flow?"*, *"what did reviewers say?"*, *"is group/repo!42 ready for review / to merge?"*, *"rewrite this comment kindly: …"* |
 | 🚑 **Hotfix follow-up** | Reminds the team about merged hotfixes that still need their post-merge review. |
 
 **Every number is computed in plain, tested Python** ([`policy.py`](docent-mcp/docent_mcp/policy.py)), never by the LLM. The model only words the results.
