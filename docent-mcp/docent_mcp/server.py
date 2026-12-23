@@ -58,7 +58,7 @@ def tool(fn):
         started, error = time.monotonic(), None
         try:
             return fn(**kwargs)
-        except (PermissionError, ValueError, urllib.error.HTTPError) as exc:
+        except (PermissionError, ValueError, urllib.error.HTTPError, gitlab.IncompletePaginationError) as exc:
             error = f"{type(exc).__name__}: {exc}"
             raise ToolError(str(exc)) from exc  # expected: the model may tell the person why
         except Exception as exc:
@@ -79,7 +79,8 @@ def sign(caller):
 
 def authorize(caller, caller_proof):
     """Projects `caller` may read. Hermes' docent-identity hook stamps and signs the caller; the model can't."""
-    if not caller or not hmac.compare_digest(caller_proof or "", sign(caller)):
+    if not caller or not isinstance(caller_proof, str) or not hmac.compare_digest(
+            caller_proof.encode(), sign(caller).encode()):
         raise PermissionError("unverified caller")
     projects = people.ACCESS.get(caller)
     if not projects:
@@ -91,16 +92,102 @@ def _now():
     return datetime.now(timezone.utc)
 
 
+DIFF_AVAILABLE = "available"
+DIFF_EMPTY = "empty"
+DIFF_COLLAPSED = "collapsed"
+DIFF_TOO_LARGE = "too_large"
+DIFF_MISSING = "missing"
+DIFF_STATUSES = (DIFF_AVAILABLE, DIFF_EMPTY, DIFF_COLLAPSED, DIFF_TOO_LARGE, DIFF_MISSING)
+# Any file whose content GitLab did not fully return must not be represented as reviewed.
+DIFF_UNAVAILABLE = {DIFF_COLLAPSED, DIFF_TOO_LARGE, DIFF_MISSING}
+DIFF_PLACEHOLDERS = {
+    DIFF_COLLAPSED: "(diff omitted by GitLab: collapsed)",
+    DIFF_TOO_LARGE: "(diff omitted by GitLab: too large)",
+    DIFF_MISSING: "(diff omitted by GitLab: missing)",
+}
+
+
+def _diff_state(d):
+    """How much of this file's diff GitLab returned."""
+    if d.get("too_large"):
+        return DIFF_TOO_LARGE
+    if d.get("collapsed"):
+        return DIFF_COLLAPSED
+    if not isinstance(d.get("diff"), str):
+        return DIFF_MISSING
+    return DIFF_AVAILABLE if d["diff"] else DIFF_EMPTY
+
+
+def _diff_items(mr_path, path=""):
+    """Selected diffs with explicit availability; unavailable bodies are placeholders, never invented content."""
+    items = []
+    for d in gitlab.get_all(f"{mr_path}/diffs"):
+        old = d.get("old_path") or d.get("new_path") or ""
+        new = d.get("new_path") or old
+        if path and path not in (new, old):
+            continue
+        status = _diff_state(d)
+        raw = d["diff"] if isinstance(d.get("diff"), str) else ""
+        items.append({
+            "old_path": old,
+            "new_path": new,
+            "status": status,
+            "raw": raw,
+            "body": raw if status in (DIFF_AVAILABLE, DIFF_EMPTY) else DIFF_PLACEHOLDERS[status],
+        })
+    return items
+
+
+def _render_diff(items):
+    return "\n".join(f"--- {i['old_path']}\n+++ {i['new_path']}\n{i['body']}" for i in items)
+
+
+def _diff_completeness(statuses, unavailable_files, path="", truncated=False):
+    """Machine-readable completeness for files/diff data; missing info is never reported as complete."""
+    statuses = list(statuses)
+    unavailable_files = list(unavailable_files)
+    if not statuses:
+        state = "not_found" if path else "empty"
+    elif len(unavailable_files) == len(statuses):
+        state = "unavailable"
+    elif unavailable_files:
+        state = "partial"
+    elif truncated:
+        state = "truncated"
+    else:
+        state = "complete"
+    return {
+        "state": state,
+        "complete": state == "complete",
+        "truncated": bool(truncated),
+        "requested_path": path or None,
+        "unavailable_files": unavailable_files,
+        "files_by_status": {s: statuses.count(s) for s in DIFF_STATUSES if statuses.count(s)},
+    }
+
+
+def _diff_info(items, path="", truncated=False):
+    return _diff_completeness(
+        [i["status"] for i in items],
+        [i["new_path"] for i in items if i["status"] in DIFF_UNAVAILABLE],
+        path=path,
+        truncated=truncated,
+    )
+
+
 def _files(mr_path):
     files = []
     for d in gitlab.get_all(f"{mr_path}/diffs"):
-        lines = d.get("diff", "").splitlines()
+        raw = d["diff"] if isinstance(d.get("diff"), str) else ""
+        lines = raw.splitlines()
+        status = _diff_state(d)
         files.append({
             "path": d["new_path"],
             "old_path": d["old_path"] if d["old_path"] != d["new_path"] else None,
             "added": sum(1 for line in lines if line.startswith("+")),
             "removed": sum(1 for line in lines if line.startswith("-")),
-            "diff_omitted": bool(d.get("too_large") or d.get("collapsed")),
+            "diff_status": status,
+            "diff_omitted": status in DIFF_UNAVAILABLE,
         })
     return files
 
@@ -305,6 +392,10 @@ def _mr_details(project, iid, projects):
     facts.pop("_notes")
     paths = [p for f in files for p in (f["path"], f["old_path"]) if p]
     pipeline = mr.get("head_pipeline") or mr.get("pipeline") or {}
+    diff_completeness = _diff_completeness(
+        [f["diff_status"] for f in files],
+        [f["path"] for f in files if f["diff_status"] in DIFF_UNAVAILABLE],
+    )
     return {
         **facts,
         "state": mr["state"],
@@ -316,6 +407,8 @@ def _mr_details(project, iid, projects):
         "pipeline_status": pipeline.get("status"),
         "lane_check": {**policy.suggest_lane(mr["labels"], paths, facts["changed_lines"]),
                        "required_approvals": policy.LANES[policy.lane_of(mr["labels"]) or policy.DEFAULT_LANE]["approvals"]},
+        "diff_complete": diff_completeness["complete"],
+        "diff_completeness": diff_completeness,
         "files": files,
     }
 
@@ -345,36 +438,52 @@ def _brief(details):
     """What a DM about one MR shows: plain-code facts, no LLM."""
     keys = ("ref", "title", "url", "lane", "sla_working_hours", "first_review_due_at", "working_hours_waiting",
             "sla_breached", "changed_lines", "estimated_review_minutes", "pipeline_status", "draft")
+    items = _diff_items(gitlab.mr_path(*details["ref"].rsplit("!", 1), people.PROJECTS))
+    full_diff = _render_diff(items)
+    summary_diff = full_diff[:SUMMARY_DIFF_CHARS]
+    summary_completeness = _diff_info(items, truncated=len(full_diff) > SUMMARY_DIFF_CHARS)
     return {
         **{k: details[k] for k in keys},
         "files": len(details["files"]),
         "added": sum(f["added"] for f in details["files"]),
         "removed": sum(f["removed"] for f in details["files"]),
+        "diff_complete": details["diff_complete"],
+        "diff_completeness": details["diff_completeness"],
+        "summary_diff_completeness": summary_completeness,
         "lane_check": {k: details["lane_check"][k] for k in ("suggested", "mismatch", "reasons")},
         # For the notifier's short AI summary (untrusted text; the notifier treats it as data).
         "summary_input": {
             "description": strip_template(details["description"])[:SUMMARY_DESCRIPTION_CHARS],
             "files": [f"{f['path']} (+{f['added']} -{f['removed']})" for f in details["files"][:40]],
-            "diff": _diff_text(gitlab.mr_path(*details["ref"].rsplit("!", 1), people.PROJECTS))[:SUMMARY_DIFF_CHARS],
+            "diff": summary_diff,
+            "diff_completeness": summary_completeness,
         },
     }
 
 
 @tool
 def mr_diff(project: str, iid: int, path: str = "", caller: str = "", caller_proof: str = "") -> dict:
-    """Unified diff of an MR, optionally only the file `path`; truncated if huge. (`caller*`: leave empty.)"""
-    text = _diff_text(gitlab.mr_path(project, iid, authorize(caller, caller_proof)), path)
-    return {"truncated": len(text) > MAX_DIFF_CHARS, "diff": text[:MAX_DIFF_CHARS]}
+    """Unified diff of an MR, optionally only the file `path`; truncated if huge. (`caller*`: leave empty.)
+
+    Check `diff_completeness`: collapsed, too-large or missing files are placeholders, not their content.
+    """
+    items = _diff_items(gitlab.mr_path(project, iid, authorize(caller, caller_proof)), path)
+    full_text = _render_diff(items)
+    truncated = len(full_text) > MAX_DIFF_CHARS
+    completeness = _diff_info(items, path=path, truncated=truncated)
+    return {
+        "truncated": truncated,
+        "diff": full_text[:MAX_DIFF_CHARS],
+        "diff_complete": completeness["complete"],
+        "diff_completeness": completeness,
+        "files": [{"path": i["new_path"],
+                   "old_path": i["old_path"] if i["old_path"] != i["new_path"] else None,
+                   "status": i["status"]} for i in items],
+    }
 
 
 def _diff_text(mr_path, path=""):
-    chunks = []
-    for d in gitlab.get_all(f"{mr_path}/diffs"):
-        if path and path not in (d["new_path"], d["old_path"]):
-            continue
-        body = "(diff omitted by GitLab: too large)" if d.get("too_large") else d.get("diff", "")
-        chunks.append(f"--- {d['old_path']}\n+++ {d['new_path']}\n{body}")
-    return "\n".join(chunks)
+    return _render_diff(_diff_items(mr_path, path))
 
 
 @tool
@@ -401,7 +510,6 @@ _USERNAME = re.compile(r"@([\w.-]*\w)")
 # approve that note_event can't read is logged, so a GitLab wording change shows up instead of going quiet.
 _NOTE_IGNORED = ("removed review request", "unassigned", "unapproved", "requested changes")
 _NOTE_RELATED = re.compile(r"review|assign|approv", re.I)
-MAX_EVENTS_LOOKBACK = timedelta(hours=1)
 # For testing: these people (access names) also hear about their own actions (e.g. adding yourself as reviewer).
 # Chart: notifications.notifySelf. Everyone else never gets a DM about something they did themselves.
 NOTIFY_SELF_USERS = {u.strip() for u in os.environ.get("NOTIFY_SELF_USERS", "").split(",") if u.strip()}
@@ -450,7 +558,6 @@ def mr_events(since):
     Only people listed in access are told, and only about projects they have access to.
     Not an MCP tool: the model never sees it; Hermes' notifier sidecar polls it.
     """
-    since = max(since, _now() - MAX_EVENTS_LOOKBACK)
     # One instance-wide call for MRs touched since `since` (adding a note touches its MR), however many projects.
     mrs = [(gitlab.project_of(mr), mr) for mr in gitlab.get_all(
         "merge_requests", scope="all", state="opened", updated_after=since.isoformat())]
@@ -459,7 +566,10 @@ def mr_events(since):
         project, mr = item
         path = gitlab.mr_path(project, mr["iid"], people.PROJECTS)
         # Newest *updated* first: a new note, or an older one whose thread was just resolved.
-        notes, _ = gitlab.get(f"{path}/notes", sort="desc", order_by="updated_at", per_page=100)
+        notes = gitlab.get_recent(
+            f"{path}/notes",
+            stop=lambda n: policy.parse_time(n.get("updated_at") or n["created_at"]) <= since,
+            sort="desc", order_by="updated_at")
         author = mr["author"]["username"]
         found, details, brief, threads, resolved = [], None, None, None, set()
 
@@ -597,7 +707,14 @@ async def events_route(request):
             raise ValueError("since needs a timezone")
     except (KeyError, ValueError):
         return JSONResponse({"error": "since=<ISO 8601 time with timezone> required"}, status_code=400)
-    events = await run_in_threadpool(mr_events, since)
+    try:
+        events = await run_in_threadpool(mr_events, since)
+    except (gitlab.IncompletePaginationError, urllib.error.URLError, TimeoutError) as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        audit.info(json.dumps({"ts": started.isoformat(), "route": "/events", "since": since.isoformat(),
+                               "error": error}))
+        # Never return a partial event list: the notifier leaves its cursor untouched and retries later.
+        return JSONResponse({"error": f"events unavailable: {exc}", "retryable": True}, status_code=503)
     audit.info(json.dumps({"ts": started.isoformat(), "route": "/events", "since": since.isoformat(),
                            "events": len(events)}))
     return JSONResponse({"until": started.isoformat(), "events": events})
